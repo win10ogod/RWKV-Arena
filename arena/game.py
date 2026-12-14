@@ -62,11 +62,19 @@ class Observation:
     sound: np.ndarray | None = None
 
 
-def read_frame(pipe, width):
+class MatchCancelled(Exception):
+    """The player explicitly left the window before the match finished."""
+
+
+def read_frame(pipe, width, *, allow_quit=False):
     header = pipe.read(HEADER.size)
     if len(header) != HEADER.size:
         raise EOFError("worker closed before sending a complete frame")
     magic, done, n, w, h, hp1, hp2, winner = HEADER.unpack(header)
+    if magic == b"IKQ1":
+        if not allow_quit or done not in (1, 2) or any((n, w, h, hp1, hp2, winner)):
+            raise ValueError("invalid quit packet")
+        raise MatchCancelled("Esc" if done == 1 else "window closed")
     if (magic != b"IKA1" or done not in (0, 1) or winner not in (0, 1, 2)
             or (w, h) != (width, width * 9 // 16) or n < 0):
         raise ValueError("invalid worker packet or incompatible engine")
@@ -107,6 +115,7 @@ class Game:
         self.lanes = [Lane(self, i) for i in range(lanes)]
         self.root, self.match, self.timeout = root, match, timeout
         self.log = log
+        self.hidden = hidden
         match.validate(root)
         if not ENGINE.exists():
             raise FileNotFoundError(f"{ENGINE} missing. Run python build_engine.py")
@@ -169,7 +178,8 @@ class Game:
                 i = 0
                 if len(self.inbox) > 1:
                     i, = struct.unpack("<I", self.proc.stdout.read(4))
-                self.inbox[i].put(read_frame(self.proc.stdout, self.match.width))
+                self.inbox[i].put(read_frame(self.proc.stdout, self.match.width,
+                                             allow_quit=not self.hidden))
         except Exception as exc:
             for queue in self.inbox:
                 queue.put(exc)
@@ -179,8 +189,24 @@ class Game:
             packet = self.inbox[index].get(timeout=self.timeout)
         except Empty as exc:
             raise TimeoutError(f"No frame for {self.timeout}s. See {self.log}") from exc
+        if isinstance(packet, MatchCancelled):
+            try:
+                code = self.proc.wait(timeout=2)
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError(f"Worker did not exit after cancellation. See {self.log}") from exc
+            if code == 0:
+                raise packet
+            raise RuntimeError(f"Worker failed during cancellation (exit {code}). See {self.log}") from packet
         if isinstance(packet, Exception):
-            raise RuntimeError(f"{packet}. See {self.log}") from packet
+            code = self.proc.poll()
+            if code is None and isinstance(packet, EOFError):
+                # Windows can signal pipe EOF just before the exit code is available.
+                try:
+                    code = self.proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+            detail = "" if code is None else f" (exit {code})"
+            raise RuntimeError(f"{packet}{detail}. See {self.log}") from packet
         return packet
 
     def send(self, p1, p2):

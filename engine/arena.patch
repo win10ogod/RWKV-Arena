@@ -151,7 +151,7 @@ index 6f8895b..5f23891 100644
  
  	hout, _ := syscall.GetStdHandle(syscall.STD_OUTPUT_HANDLE)
 diff --git a/src/system.go b/src/system.go
-index e5371f2..36cafb7 100644
+index e5371f2..998dee2 100644
 --- a/src/system.go
 +++ b/src/system.go
 @@ -1,7 +1,6 @@
@@ -337,7 +337,17 @@ index e5371f2..36cafb7 100644
  	return l
  }
  func (s *System) shutdown() {
-@@ -523,6 +520,10 @@ func (s *System) await(fps int) bool {
+@@ -500,6 +497,9 @@ func (s *System) eventUpdate() bool {
+ 	}
+ 	s.window.pollEvents()
+ 	s.gameEnd = s.window.shouldClose()
++	if !arena.hidden && (s.esc || s.gameEnd) {
++		arena.quit(s.gameEnd)
++	}
+ 	return !s.gameEnd
+ }
+ func (s *System) runMainThreadTask() {
+@@ -523,6 +523,10 @@ func (s *System) await(fps int) bool {
  		defer gfx.BeginFrame(sys.netInput == nil)
  	}
  	s.runMainThreadTask()
@@ -348,7 +358,7 @@ index e5371f2..36cafb7 100644
  	now := time.Now()
  	diff := s.redrawWait.nextTime.Sub(now)
  	wait := time.Second / time.Duration(fps)
-@@ -542,6 +543,7 @@ func (s *System) await(fps int) bool {
+@@ -542,6 +546,7 @@ func (s *System) await(fps int) bool {
  		}
  		s.frameSkip = true
  	}
@@ -356,7 +366,7 @@ index e5371f2..36cafb7 100644
  	s.eventUpdate()
  
  	return !s.gameEnd
-@@ -2030,7 +2032,7 @@ func (s *System) fight() (reload bool) {
+@@ -2030,7 +2035,7 @@ func (s *System) fight() (reload bool) {
  	}
  
  	//default bgm playback, used only in Quick VS or if externalized Lua implementaion is disabled
@@ -365,7 +375,7 @@ index e5371f2..36cafb7 100644
  		s.bgm.Open(s.stage.bgmusic, 1, int(s.stage.bgmvolume), int(s.stage.bgmloopstart), int(s.stage.bgmloopend), int(s.stage.bgmstartposition), s.stage.bgmfreqmul)
  	}
  
-@@ -2198,6 +2200,8 @@ func (s *System) fight() (reload bool) {
+@@ -2198,6 +2203,8 @@ func (s *System) fight() (reload bool) {
  			}
  			continue
  		}
@@ -374,7 +384,7 @@ index e5371f2..36cafb7 100644
  		// Render frame
  		if !s.frameSkip {
  			x, y, scl := s.cam.Pos[0], s.cam.Pos[1], s.cam.Scale/s.cam.BaseScale()
-@@ -2245,6 +2249,13 @@ func (s *System) fight() (reload bool) {
+@@ -2245,6 +2252,13 @@ func (s *System) fight() (reload bool) {
  		if !s.frameSkip {
  			s.drawDebug()
  		}

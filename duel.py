@@ -6,7 +6,7 @@ import time
 
 from arena.audit import read_audit
 from arena.duelist import DANTES, load_policy, run
-from arena.game import Game, HOME, Match
+from arena.game import Game, HOME, Match, MatchCancelled
 
 
 def main():
@@ -40,7 +40,11 @@ def main():
     print(f"RWKV-7 Dantes | P1 palette {match.color1} | {seed=}", flush=True)
     print("P2 uses author CPU" if args.watch else "You are P2 on the right. Use your usual P1 controls.", flush=True)
     with Game(args.game.resolve(), match, seed, args.hidden, 150, log, audit=True) as game:
-        result = run([game], policy, "model", [seed])
+        try:
+            result = run([game], policy, "model", [seed])
+        except MatchCancelled as exc:
+            print(f"Match cancelled ({exc}). No result recorded.")
+            return
     audit = read_audit(log, match, 1)[0] if args.watch else None
     print("Winner (0 = draw)", result["results"][0]["winner"])
     if audit:

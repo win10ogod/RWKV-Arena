@@ -27,7 +27,9 @@ Dantès 專項需要本機角色檔與支援多回合驗證的引擎。由舊版
 
 逐步回報的兩個訓練入口會優先續訓各自的存檔。新建訓練時可從原百場的 `runs/hundred/weights.pt` 起步。新建逐步回報百場時，若已有 `runs/temporal/selected.pt` 就優先用這份。沒找到起始權重時會隨機初始化。若要玩最新一組，執行 `play_temporal.cmd --weights runs/temporal/weights.pt`。繼續訓練不會覆寫 `selected.pt`。
 
-若想讓新版 AI 控制 P2，執行 `play_temporal.cmd --opponent human`。真人的操作沿用遊戲 `save/config.json` 的 P1 設定。範例配置用 WASD 移動，JKL 和 UIO 出招。對戰採單局制。視窗關閉或中斷會放棄該局。訓練預覽按 Q 或 Esc 會關閉預覽，等這組完成後停止。Ctrl+C 可中斷訓練，先前完成的存檔會保留。
+若想讓新版 AI 控制 P2，執行 `play_temporal.cmd --opponent human`。真人的操作沿用遊戲 `save/config.json` 的 P1 設定。範例配置用 WASD 移動，JKL 和 UIO 出招。
+
+對戰或觀戰時，按 Esc 或關閉遊戲視窗會取消比賽，不記勝負。更新原始碼後若仍使用舊引擎，請執行 `python build_engine.py`，讓引擎能傳送取消訊號。訓練預覽按 Q 或 Esc 會關閉預覽，等這組完成後停止。Ctrl+C 可中斷訓練，先前完成的存檔會保留。
 
 ## 從原始碼安裝
 

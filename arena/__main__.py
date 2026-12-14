@@ -14,7 +14,7 @@ import torch
 
 from . import checkpoint
 from .credit import Credit
-from .game import Game, Match, ENGINE, HOME
+from .game import Game, Match, MatchCancelled, ENGINE, HOME
 from .learning import collect, update
 from .model import Policy, Shape
 
@@ -268,7 +268,11 @@ def play(args, device):
     log = HOME / "runs" / f"play-{datetime.now():%Y%m%d-%H%M%S-%f}.log"
     with Game(args.game, match, seed_at(args.seed if args.seed is not None else 7, 0),
               args.hidden, args.timeout, log) as game:
-        batch = collect([game], model, args.greedy)
+        try:
+            batch = collect([game], model, args.greedy)
+        except MatchCancelled as exc:
+            print(f"Match cancelled ({exc}). No result recorded.")
+            return
         print(json.dumps(batch.results[0]))
 
 

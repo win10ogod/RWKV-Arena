@@ -129,6 +129,21 @@ func initArena() {
 	Srand(int32(read("-seed")))
 }
 
+// IKQ1 ends a visible session without recording a winner. Only send it
+// immediately after polling the window, never from general shutdown or EOF.
+func (a *arenaWorker) quit(closed bool) {
+	var packet [32]byte
+	copy(packet[:], "IKQ1")
+	packet[4] = 1 // Escape
+	if closed {
+		packet[4] = 2 // window close
+	}
+	fmt.Fprintln(os.Stderr, "ARENA_QUIT", packet[4])
+	_, err := a.output.Write(packet[:])
+	chk(err)
+	os.Exit(0)
+}
+
 // Drive the game mixer by simulation time on both backends. Wall-clock playback
 // consumes a copy so neither a slow speaker nor offscreen rendering alters input.
 func (a *arenaWorker) initAudio(s *System) {

@@ -1,17 +1,63 @@
 import io
 from pathlib import Path
+from queue import Queue
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import Mock
 
 import numpy as np
 import torch
 
 from arena import checkpoint
-from arena.game import HEADER, Match, Observation, read_frame
+from arena.game import HEADER, Game, Match, MatchCancelled, Observation, read_frame
 from arena.learning import advantages, collect, objective, score, update
 from arena.model import Policy, Shape, key_mask, scan, statistics
 
 torch.set_num_threads(1)
+
+
+class WindowExit(unittest.TestCase):
+    @staticmethod
+    def worker(data, hidden=False, code=0):
+        game = Game.__new__(Game)
+        game.hidden = hidden
+        game.match = Match()
+        game.log, game.timeout = Path("test.log"), 1
+        game.inbox = [Queue()]
+        game.proc = Mock(stdout=io.BytesIO(data))
+        game.proc.poll.return_value = game.proc.wait.return_value = code
+        game._read()
+        return game
+
+    def test_escape_and_window_close_are_cancellations(self):
+        for reason, message in ((1, "Esc"), (2, "window closed")):
+            packet = HEADER.pack(b"IKQ1", reason, 0, 0, 0, 0, 0, 0)
+            with self.assertRaisesRegex(MatchCancelled, message):
+                self.worker(packet).receive()
+            with self.assertRaisesRegex(RuntimeError, "invalid quit"):
+                self.worker(packet, hidden=True).receive()
+
+    def test_eof_and_malformed_quit_are_not_cancellations(self):
+        for data in (b"", b"IKQ1", HEADER.pack(b"IKQ1", 3, 0, 0, 0, 0, 0, 0),
+                     HEADER.pack(b"IKQ1", 1, 0, 0, 0, 0, 0, 1),
+                     HEADER.pack(b"IKA1", 0, 4, 320, 180, 1000000, 1000000, 0)):
+            with self.subTest(data=data), self.assertRaisesRegex(RuntimeError, "test.log"):
+                self.worker(data).receive()
+
+    def test_worker_failure_after_quit_is_reported(self):
+        packet = HEADER.pack(b"IKQ1", 1, 0, 0, 0, 0, 0, 0)
+        with self.assertRaisesRegex(RuntimeError, "exit 7"):
+            self.worker(packet, code=7).receive()
+        game = self.worker(packet)
+        game.proc.wait.side_effect = subprocess.TimeoutExpired("test", 2)
+        with self.assertRaisesRegex(RuntimeError, "did not exit"):
+            game.receive()
+
+    def test_complete_match_before_eof_keeps_its_result(self):
+        for winner in (0, 1, 2):
+            data = HEADER.pack(b"IKA1", 1, 123, 320, 180, 700000, 700000, winner)
+            self.assertEqual(self.worker(data).receive().winner, winner)
 
 
 class Contract(unittest.TestCase):
