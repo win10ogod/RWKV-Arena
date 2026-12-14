@@ -1,0 +1,13 @@
+bin/
+runs/
+__pycache__/
+*.py[cod]
+*.pt
+*.pth
+.venv/
+*.log
+*.zip
+.pytest_cache/
+*.mp4
+*.npz
+*.jpg

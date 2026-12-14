@@ -1,0 +1,430 @@
+diff --git a/src/bytecode.go b/src/bytecode.go
+index 353e3b9..7b785a5 100644
+--- a/src/bytecode.go
++++ b/src/bytecode.go
+@@ -8623,6 +8623,9 @@ const (
+ )
+ 
+ func (sc saveFile) Run(c *Char, _ []int32) bool {
++	if arena.output != nil {
++		return false // Independent workers must not update character files.
++	}
+ 	crun := c
+ 	var path string
+ 	var data SaveData
+diff --git a/src/image.go b/src/image.go
+index 20cab79..82788cc 100644
+--- a/src/image.go
++++ b/src/image.go
+@@ -9,7 +9,6 @@ import (
+ 	"io"
+ 	"math"
+ 	"os"
+-	"runtime"
+ 	"unsafe"
+ )
+ 
+@@ -1349,14 +1348,7 @@ func loadSff(filename string, char bool) (*Sff, error) {
+ 		}
+ 	}
+ 	SffCache[filename] = &SffCacheEntry{*s, 1}
+-	runtime.SetFinalizer(s, func(s *Sff) {
+-		if cached, ok := SffCache[filename]; ok {
+-			cached.refCount--
+-			if cached.refCount == 0 {
+-				delete(SffCache, filename)
+-			}
+-		}
+-	})
++	// Keep the GPU assets alive until all co-resident matches exit.
+ 	return s, nil
+ }
+ func preloadSff(filename string, char bool, preloadSpr map[[2]int16]bool) (*Sff, []int32, error) {
+diff --git a/src/input.go b/src/input.go
+index 54ac95d..6587a2c 100644
+--- a/src/input.go
++++ b/src/input.go
+@@ -1858,6 +1858,8 @@ func (cl *CommandList) Input(i int, facing int32, aiLevel float32, ib InputBits)
+ 	_else := i < 0
+ 	if _else {
+ 		// Do nothing
++	} else if i < 2 && arena.players&(1<<i) != 0 {
++		(arena.keys[i] | ib).BitsToKeys(cl.Buffer, facing)
+ 	} else if sys.fileInput != nil {
+ 		sys.fileInput.Input(cl.Buffer, i, facing)
+ 	} else if sys.netInput != nil {
+diff --git a/src/main.go b/src/main.go
+index 52d897c..b502ec9 100644
+--- a/src/main.go
++++ b/src/main.go
+@@ -47,21 +47,7 @@ func closeLog(f *os.File) {
+ 	f.Close()
+ }
+ 
+-func main() {
+-	// Make save directories, if they don't exist
+-	os.Mkdir("save", os.ModeSticky|0755)
+-	os.Mkdir("save/replays", os.ModeSticky|0755)
+-
+-	processCommandLine()
+-
+-	// Try reading stats
+-	if _, err := os.ReadFile("save/stats.json"); err != nil {
+-		// If there was an error reading, write an empty json file
+-		f, err := os.Create("save/stats.json")
+-		chk(err)
+-		f.Write([]byte("{}"))
+-		chk(f.Close())
+-	}
++func runMatch() {
+ 
+ 	// Setup config values, and get a reference to the config object for the main script and window size
+ 	tmp := setupConfig()
+@@ -88,8 +74,7 @@ func main() {
+ 	// Begin processing game using its lua scripts
+ 	if err := sys.luaLState.DoFile(tmp.System); err != nil {
+ 		// Display error logs.
+-		errorLog := createLog("Ikemen.log")
+-		defer closeLog(errorLog)
++		errorLog := os.Stderr
+ 		fmt.Fprintln(errorLog, err)
+ 		switch err.(type) {
+ 		case *lua.ApiError:
+diff --git a/src/render_gl.go b/src/render_gl.go
+index 6703d94..d628529 100644
+--- a/src/render_gl.go
++++ b/src/render_gl.go
+@@ -161,7 +161,7 @@ func newTexture(width, height, depth int32, filter bool) (t *Texture) {
+ 	gl.GenTextures(1, &h)
+ 	t = &Texture{width, height, depth, filter, h}
+ 	runtime.SetFinalizer(t, func(t *Texture) {
+-		sys.mainThreadTask <- func() {
++		arenaTasks <- func() {
+ 			gl.DeleteTextures(1, &t.handle)
+ 		}
+ 	})
+@@ -174,7 +174,7 @@ func newDataTexture(width, height int32) (t *Texture) {
+ 	gl.GenTextures(1, &h)
+ 	t = &Texture{width, height, 32, false, h}
+ 	runtime.SetFinalizer(t, func(t *Texture) {
+-		sys.mainThreadTask <- func() {
++		arenaTasks <- func() {
+ 			gl.DeleteTextures(1, &t.handle)
+ 		}
+ 	})
+diff --git a/src/sound.go b/src/sound.go
+index adfff36..660adde 100644
+--- a/src/sound.go
++++ b/src/sound.go
+@@ -369,8 +369,18 @@ func newSnd() *Snd {
+ 	return &Snd{table: make(map[[2]int32]*Sound)}
+ }
+ 
++var arenaSounds = make(map[string]*Snd)
++
++// Sound holds immutable WAV bytes. GetStreamer constructs a new decoder for each play.
+ func LoadSnd(filename string) (*Snd, error) {
+-	return LoadSndFiltered(filename, func(gn [2]int32) bool { return gn[0] >= 0 && gn[1] >= 0 }, 0)
++	if s := arenaSounds[filename]; s != nil {
++		return s, nil
++	}
++	s, err := LoadSndFiltered(filename, func(gn [2]int32) bool { return gn[0] >= 0 && gn[1] >= 0 }, 0)
++	if err == nil {
++		arenaSounds[filename] = s
++	}
++	return s, err
+ }
+ 
+ // Parse a .snd file and return an Snd structure with its contents
+diff --git a/src/stdout_windows.go b/src/stdout_windows.go
+index 6f8895b..5f23891 100644
+--- a/src/stdout_windows.go
++++ b/src/stdout_windows.go
+@@ -20,6 +20,9 @@ var (
+ )
+ 
+ func init() {
++	if os.Getenv("IK_ARENA") != "" {
++		return // Preserve inherited pipes.
++	}
+ 	syscall.Syscall(procAttachConsole.Addr(), 1, uintptr(ATTACH_PARENT_PROCESS), 0, 0)
+ 
+ 	hout, _ := syscall.GetStdHandle(syscall.STD_OUTPUT_HANDLE)
+diff --git a/src/system.go b/src/system.go
+index e5371f2..36cafb7 100644
+--- a/src/system.go
++++ b/src/system.go
+@@ -1,7 +1,6 @@
+ package main
+ 
+ import (
+-	"bufio"
+ 	"fmt"
+ 	"image"
+ 	"io"
+@@ -31,63 +30,66 @@ var (
+ )
+ 
+ // sys
+-// The only instance of a System struct.
+-// Do not create more than 1.
+-var sys = System{
+-	randseed:          int32(time.Now().UnixNano()),
+-	scrrect:           [...]int32{0, 0, 320, 240},
+-	gameWidth:         320,
+-	gameHeight:        240,
+-	widthScale:        1,
+-	heightScale:       1,
+-	brightness:        256,
+-	roundTime:         -1,
+-	lifeMul:           1,
+-	team1VS2Life:      1,
+-	turnsRecoveryRate: 1.0 / 300,
+-	soundMixer:        &beep.Mixer{},
+-	bgm:               *newBgm(),
+-	soundChannels:     newSoundChannels(16),
+-	allPalFX:          *newPalFX(),
+-	bgPalFX:           *newPalFX(),
+-	ffx:               make(map[string]*FightFx),
+-	ffxRegexp:         "^(f)|^(s)|^(go)",
+-	sel:               *newSelect(),
+-	keyState:          make(map[Key]bool),
+-	match:             1,
+-	listenPort:        "7500",
+-	loader:            *newLoader(),
+-	numSimul:          [...]int32{2, 2}, numTurns: [...]int32{2, 2},
+-	ignoreMostErrors: true,
+-	superpmap:        *newPalFX(),
+-	stageList:        make(map[int32]*Stage),
+-	wincnt:           wincntMap(make(map[string][]int32)),
+-	wincntFileName:   "save/autolevel.save",
+-	powerShare:       [...]bool{true, true},
+-	oldNextAddTime:   1,
+-	commandLine:      make(chan string),
+-	cam:              *newCamera(),
+-	statusDraw:       true,
+-	mainThreadTask:   make(chan func(), 65536),
+-	workpal:          make([]uint32, 256),
+-	errLog:           log.New(NewLogWriter(), "", log.LstdFlags),
+-	keyInput:         KeyUnknown,
+-	wavChannels:      256,
+-	fontShaderVer:    120,
+-	//FLAC_FrameWait:          -1,
+-	luaSpriteScale:       1,
+-	luaPortraitScale:     1,
+-	lifebarScale:         1,
+-	lifebarPortraitScale: 1,
+-	vRetrace:             1,
+-	consoleRows:          15,
+-	clipboardRows:        2,
+-	pngFilter:            false,
+-	clsnDarken:           true,
+-	maxBgmVolume:         100,
+-	stereoEffects:        true,
+-	panningRange:         30,
+-	windowCentered:       true,
++// Exactly one system is active on the render thread at a time.
++var sys = arenaSystem()
++
++func arenaSystem() *System {
++	return &System{
++		randseed:          int32(time.Now().UnixNano()),
++		scrrect:           [...]int32{0, 0, 320, 240},
++		gameWidth:         320,
++		gameHeight:        240,
++		widthScale:        1,
++		heightScale:       1,
++		brightness:        256,
++		roundTime:         -1,
++		lifeMul:           1,
++		team1VS2Life:      1,
++		turnsRecoveryRate: 1.0 / 300,
++		soundMixer:        &beep.Mixer{},
++		bgm:               *newBgm(),
++		soundChannels:     newSoundChannels(16),
++		allPalFX:          *newPalFX(),
++		bgPalFX:           *newPalFX(),
++		ffx:               make(map[string]*FightFx),
++		ffxRegexp:         "^(f)|^(s)|^(go)",
++		sel:               *newSelect(),
++		keyState:          make(map[Key]bool),
++		match:             1,
++		listenPort:        "7500",
++		loader:            *newLoader(),
++		numSimul:          [...]int32{2, 2}, numTurns: [...]int32{2, 2},
++		ignoreMostErrors: true,
++		superpmap:        *newPalFX(),
++		stageList:        make(map[int32]*Stage),
++		wincnt:           wincntMap(make(map[string][]int32)),
++		wincntFileName:   "save/autolevel.save",
++		powerShare:       [...]bool{true, true},
++		oldNextAddTime:   1,
++		commandLine:      make(chan string),
++		cam:              *newCamera(),
++		statusDraw:       true,
++		mainThreadTask:   arenaTasks,
++		workpal:          make([]uint32, 256),
++		errLog:           log.New(NewLogWriter(), "", log.LstdFlags),
++		keyInput:         KeyUnknown,
++		wavChannels:      256,
++		fontShaderVer:    120,
++		//FLAC_FrameWait:          -1,
++		luaSpriteScale:       1,
++		luaPortraitScale:     1,
++		lifebarScale:         1,
++		lifebarPortraitScale: 1,
++		vRetrace:             1,
++		consoleRows:          15,
++		clipboardRows:        2,
++		pngFilter:            false,
++		clsnDarken:           true,
++		maxBgmVolume:         100,
++		stereoEffects:        true,
++		panningRange:         30,
++		windowCentered:       true,
++	}
+ }
+ 
+ type TeamMode int32
+@@ -381,8 +383,12 @@ func (s *System) init(w, h int32) *lua.LState {
+ 	s.setWindowSize(w, h)
+ 	var err error
+ 	// Create a system window.
+-	s.window, err = s.newWindow(int(s.scrrect[2]), int(s.scrrect[3]))
+-	chk(err)
++	if sharedWindow == nil {
++		s.window, err = s.newWindow(int(s.scrrect[2]), int(s.scrrect[3]))
++		chk(err)
++	} else {
++		s.window = sharedWindow
++	}
+ 
+ 	// Check if the shader selected is currently available.
+ 	if s.postProcessingShader < int32(len(s.externalShaderList)) {
+@@ -423,11 +429,13 @@ func (s *System) init(w, h int32) *lua.LState {
+ 	// PS: The "\x00" is what is know as Null Terminator.
+ 
+ 	// Now we proceed to init the render.
+-	gfx.Init()
+-	gfx.BeginFrame(false)
++	if sharedWindow == nil {
++		gfx.Init()
++		sharedWindow = s.window
++	}
++	gfx.BeginFrame(true)
+ 	// And the audio.
+-	speaker.Init(audioFrequency, audioOutLen)
+-	speaker.Play(NewNormalizer(s.soundMixer))
++	arena.initAudio(s)
+ 	l := lua.NewState()
+ 	l.Options.IncludeGoStackTrace = true
+ 	l.OpenLibs()
+@@ -462,17 +470,6 @@ func (s *System) init(w, h int32) *lua.LState {
+ 	}
+ 	// [Icon add end]
+ 
+-	// Error print?
+-	go func() {
+-		stdin := bufio.NewScanner(os.Stdin)
+-		for stdin.Scan() {
+-			if err := stdin.Err(); err != nil {
+-				s.errLog.Println(err.Error())
+-				return
+-			}
+-			s.commandLine <- stdin.Text()
+-		}
+-	}()
+ 	return l
+ }
+ func (s *System) shutdown() {
+@@ -523,6 +520,10 @@ func (s *System) await(fps int) bool {
+ 		defer gfx.BeginFrame(sys.netInput == nil)
+ 	}
+ 	s.runMainThreadTask()
++	if arena.hidden {
++		s.frameSkip = false
++		return s.eventUpdate()
++	}
+ 	now := time.Now()
+ 	diff := s.redrawWait.nextTime.Sub(now)
+ 	wait := time.Second / time.Duration(fps)
+@@ -542,6 +543,7 @@ func (s *System) await(fps int) bool {
+ 		}
+ 		s.frameSkip = true
+ 	}
++	s.frameSkip = false // Never drop an observation on a slow display.
+ 	s.eventUpdate()
+ 
+ 	return !s.gameEnd
+@@ -2030,7 +2032,7 @@ func (s *System) fight() (reload bool) {
+ 	}
+ 
+ 	//default bgm playback, used only in Quick VS or if externalized Lua implementaion is disabled
+-	if s.round == 1 && (s.gameMode == "" || len(sys.commonLua) == 0) {
++	if !arena.hidden && s.round == 1 && (s.gameMode == "" || len(sys.commonLua) == 0) {
+ 		s.bgm.Open(s.stage.bgmusic, 1, int(s.stage.bgmvolume), int(s.stage.bgmloopstart), int(s.stage.bgmloopend), int(s.stage.bgmstartposition), s.stage.bgmfreqmul)
+ 	}
+ 
+@@ -2198,6 +2200,8 @@ func (s *System) fight() (reload bool) {
+ 			}
+ 			continue
+ 		}
++		// Draw every requested observation, even in an invisible window.
++		s.frameSkip = arena.hidden && s.fadeintime == 0 && !arena.needsFrame(s)
+ 		// Render frame
+ 		if !s.frameSkip {
+ 			x, y, scl := s.cam.Pos[0], s.cam.Pos[1], s.cam.Scale/s.cam.BaseScale()
+@@ -2245,6 +2249,13 @@ func (s *System) fight() (reload bool) {
+ 		if !s.frameSkip {
+ 			s.drawDebug()
+ 		}
++		if arena.advance(s) {
++			if arena.restart(s) {
++				reset()
++				continue
++			}
++			return false
++		}
+ 		// Break if finished
+ 		if fin && (!s.postMatchFlg || len(sys.commonLua) == 0) {
+ 			break
+diff --git a/src/system_glfw.go b/src/system_glfw.go
+index f92f35c..63a2e4b 100644
+--- a/src/system_glfw.go
++++ b/src/system_glfw.go
+@@ -35,6 +35,9 @@ func (s *System) newWindow(w, h int) (*Window, error) {
+ 	_, forceWindowed := sys.cmdFlags["-windowed"]
+ 	fullscreen := s.fullscreen && !forceWindowed
+ 
++	if arena.hidden {
++		glfw.WindowHint(glfw.Visible, glfw.False)
++	}
+ 	glfw.WindowHint(glfw.Resizable, glfw.False)
+ 	glfw.WindowHint(glfw.ContextVersionMajor, 2)
+ 	glfw.WindowHint(glfw.ContextVersionMinor, 1)
+diff --git a/src/util_desktop.go b/src/util_desktop.go
+index 49a5b6e..5be6eae 100644
+--- a/src/util_desktop.go
++++ b/src/util_desktop.go
+@@ -8,7 +8,6 @@ import (
+ 
+ 	findfont "github.com/flopp/go-findfont"
+ 	"github.com/ikemen-engine/glfont"
+-	"github.com/sqweek/dialog"
+ )
+ 
+ // Log writer implementation
+@@ -18,11 +17,11 @@ func NewLogWriter() io.Writer {
+ 
+ // Message box implementation
+ func ShowInfoDialog(message, title string) {
+-	dialog.Message(message).Title(title).Info()
++	println(title, message)
+ }
+ 
+ func ShowErrorDialog(message string) {
+-	dialog.Message(message).Title("I.K.E.M.E.N Error").Error()
++	println(message)
+ }
+ 
+ // TTF font loading

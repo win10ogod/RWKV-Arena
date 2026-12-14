@@ -1,0 +1,4 @@
+-r requirements.txt
+Pillow>=10
+av>=13
+opencv-python>=4.8
