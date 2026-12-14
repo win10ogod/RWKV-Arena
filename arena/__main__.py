@@ -31,7 +31,8 @@ def options():
         p.add_argument("--seed", type=int)
         for name in ("p1", "p2", "stage"):
             p.add_argument("--" + name, help="path to .def relative to game folder")
-        for name in ("repeat", "seconds", "level", "width"):
+        p.add_argument("--rival", choices=["stock", "dantes-top", "dantes-challenge", "nanaya"])
+        for name in ("repeat", "seconds", "level", "width", "color1", "color2"):
             p.add_argument("--" + name, type=int)
     train.add_argument("--lanes", type=int, help="matches per renderer. Default 1 for up to 5 matches, otherwise ceil(workers/5)")
     train.add_argument("--preview", action="store_true", help="open the live training mosaic")
@@ -52,6 +53,7 @@ def options():
     for name in ("lr", "clip", "beta", "entropy"):
         train.add_argument("--" + name, type=float)
     play.add_argument("--opponent", choices=["human", "human-p2", "self", "cpu", "cpu-p1"], default="human")
+    play.add_argument("--rounds", type=int, help="wins needed to take the match")
     play.add_argument("--weights", type=Path, default=HOME / "runs/default/weights.pt")
     play.add_argument("--greedy", action="store_true")
     play.add_argument("--hidden", action="store_true", help="offscreen self or CPU evaluation")
@@ -62,7 +64,7 @@ def options():
 
 
 def match_settings(args, base):
-    return Match(**{k: getattr(args, k) if getattr(args, k) is not None else v
+    return Match(**{k: getattr(args, k) if getattr(args, k, None) is not None else v
                     for k, v in base.items()})
 
 
@@ -81,7 +83,7 @@ def settings(args, state):
     if credit.method == "outcome" and any(getattr(args, k) is not None for k in
                                           ("local_mix", "half_life", "aux_weight", "noise", "search_lr")):
         raise ValueError("these options require --method temporal")
-    match = match_settings(args, defaults.pop("match", asdict(Match())))
+    match = match_settings(args, {**asdict(Match()), **defaults.pop("match", {})})
     cfg = {k: getattr(args, k) if getattr(args, k) is not None else v for k, v in defaults.items()}
     cfg["match"] = asdict(match)
     cfg["credit"] = asdict(credit)
@@ -90,7 +92,8 @@ def settings(args, state):
     if not args.resume and args.chunk is None and cfg["workers"] > 4:
         # Keep a bounded default replay batch for large, newly configured groups.
         cfg["chunk"] = max(2, 128 // cfg["workers"])
-    if args.resume and cfg != {"credit": asdict(Credit()), **state["config"]}:
+    if args.resume and cfg != {"credit": asdict(Credit()), **state["config"],
+                               "match": {**asdict(Match()), **state["config"]["match"]}}:
         raise ValueError("resume uses original settings. To change them, use --init with a new --run")
     if args.lanes is None:
         args.lanes = (cfg["workers"] + 4) // 5
@@ -245,7 +248,9 @@ def train(args, device):
 def play(args, device):
     state = checkpoint.load(args.weights)
     model = checkpoint.restore(state, device).eval()
-    base = dict(state["match"], width=320 if args.hidden else 1280, seconds=99)
+    base = dict({**asdict(Match()), **state["match"]}, width=320 if args.hidden else 1280, seconds=99)
+    if args.opponent not in ("cpu", "cpu-p1"):
+        base["rival"] = "stock"
     match = match_settings(args, base)
     print(f"Loading {args.weights} (group {state['iteration']}) | {match.opponent}", flush=True)
     if device.type == "cuda" and not args.hidden:

@@ -1,13 +1,15 @@
-// Dedicated single-round Quick VS worker. The parent owns both binary pipes.
+// Quick VS worker. The parent owns both binary pipes.
 package main
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"iter"
 	"math"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/ikemen-engine/beep/speaker"
 )
@@ -16,6 +18,8 @@ const chunk = audioFrequency / 60
 
 type arenaWorker struct {
 	lane                   int
+	multi, audit, ended    bool
+	lastRound              int32
 	yield                  func(bool) bool
 	output                 *os.File
 	hidden                 bool
@@ -56,11 +60,22 @@ func main() {
 	}
 	group := make([]slot, n)
 	base, flags, seed := *arena, sys.cmdFlags, sys.randseed
+	seeds := strings.Split(flags["-arena-seeds"], ",")
+	if seeds[0] != "" && len(seeds) != n {
+		panic("expected one seed per lane")
+	}
 	for i := range group {
 		g := &group[i]
 		g.world = arenaSystem()
 		g.world.cmdFlags = flags
 		g.world.randseed = seed
+		if seeds[0] != "" {
+			v, err := strconv.ParseInt(seeds[i], 10, 32)
+			if err != nil || v < 1 {
+				panic("invalid lane seed")
+			}
+			g.world.randseed = int32(v)
+		}
 		a := base
 		a.lane = i
 		g.agent = &a
@@ -108,6 +123,9 @@ func initArena() {
 	}
 	arena.players, arena.repeat = read("-agents"), read("-repeat")
 	_, arena.hidden = sys.cmdFlags["-hidden"]
+	_, arena.audit = sys.cmdFlags["-arena-audit"]
+	rounds, _ := strconv.Atoi(sys.cmdFlags["-rounds"])
+	arena.multi = rounds > 1
 	Srand(int32(read("-seed")))
 }
 
@@ -176,9 +194,39 @@ func (a *arenaWorker) needsFrame(s *System) bool {
 	return s.intro == 0 && s.finish == FT_NotYet && a.frame%a.repeat == 0
 }
 
+// Diagnostics go to a separate log, never to the policy observation pipe.
+func (a *arenaWorker) report(s *System, event string) {
+	if !a.audit {
+		return
+	}
+	players := make([]map[string]interface{}, 2)
+	for i := range players {
+		c := s.chars[i][0]
+		players[i] = map[string]interface{}{"pal": c.palno(), "ai": c.aiLevel(), "life": c.life, "max": c.lifeMax, "vars": c.ivar[:60]}
+	}
+	data, err := json.Marshal(map[string]interface{}{"lane": a.lane, "event": event, "round": s.round, "frames": a.frame, "winner": s.winTeam + 1, "finish": s.finish, "time": s.time, "wins": s.wins, "players": players})
+	chk(err)
+	fmt.Fprintln(os.Stderr, "ARENA_AUDIT", string(data))
+}
+
 func (a *arenaWorker) advance(s *System) bool {
 	a.mix()
+	if s.intro == 0 && s.finish == FT_NotYet && s.round != a.lastRound {
+		a.lastRound = s.round
+		a.ended = false
+		a.report(s, "start")
+	}
+	if s.finish != FT_NotYet && !a.ended {
+		a.report(s, "finish")
+		a.ended = true
+		if a.multi {
+			a.keys = [2]InputBits{}
+		}
+	}
 	done := s.finish != FT_NotYet && (a.hidden || s.roundOver())
+	if a.multi {
+		done = s.finish != FT_NotYet && s.roundOver() && s.matchOver()
+	}
 	if !done && !a.needsFrame(s) {
 		if s.intro == 0 && s.finish == FT_NotYet {
 			a.frame++
@@ -190,6 +238,15 @@ func (a *arenaWorker) advance(s *System) bool {
 	header := [7]int32{0, int32(a.frame), w, h, life(s.chars[0][0]), life(s.chars[1][0]), 0}
 	if done {
 		header[0], header[6] = 1, int32(s.winTeam+1)
+		if a.multi {
+			header[6] = 0
+			if s.wins[0] > s.wins[1] {
+				header[6] = 1
+			} else if s.wins[1] > s.wins[0] {
+				header[6] = 2
+			}
+		}
+		a.report(s, "end")
 	}
 	if a.yield != nil {
 		chk(binary.Write(a.output, binary.LittleEndian, int32(a.lane)))
@@ -236,6 +293,8 @@ func (a *arenaWorker) restart(s *System) bool {
 	Srand(seed)
 	a.keys = [2]InputBits{}
 	a.frame = 0
+	a.lastRound = 0
+	a.ended = false
 	a.audio = [1600]int16{}
 	s.clearAllSound()
 	s.soundMixer.Clear()

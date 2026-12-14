@@ -27,6 +27,10 @@ class Match:
     opponent: str = "self"
     level: int = 4
     width: int = 320
+    color1: int = 1
+    color2: int = 2
+    rival: str = "stock"
+    rounds: int = 1
 
     @property
     def sides(self):
@@ -36,6 +40,12 @@ class Match:
     def validate(self, root):
         if self.width < 160 or self.width % 16 or min(self.seconds, self.repeat) < 1:
             raise ValueError("width must be a multiple of 16 >= 160, seconds and repeat must be positive")
+        if self.rounds < 1 or not all(1 <= v <= 12 for v in (self.color1, self.color2)):
+            raise ValueError("required wins >= 1, colors in 1..12")
+        if self.rival != "stock" and self.opponent not in ("cpu", "cpu-p1"):
+            raise ValueError("special rival configurations require one CPU opponent")
+        if self.rival.startswith("dantes-") and self.level != 8:
+            raise ValueError("Dantes benchmark requires engine CPU level 8")
         if not 1 <= self.level <= 8:
             raise ValueError("CPU level must be 1..8")
         for name in (self.p1, self.p2, self.stage, "save/config.json", "external/script/main.lua"):
@@ -91,7 +101,7 @@ class Lane:
 
 
 class Game:
-    def __init__(self, root, match, seed, hidden, timeout, log, lanes=1):
+    def __init__(self, root, match, seed, hidden, timeout, log, lanes=1, *, seeds=None, audit=False):
         if lanes < 1 or (lanes > 1 and not hidden):
             raise ValueError("multiple lanes require hidden mode")
         self.lanes = [Lane(self, i) for i in range(lanes)]
@@ -113,12 +123,27 @@ class Game:
         cfg, stats = folder / "config.json", folder / "stats.json"
         cfg.write_text(json.dumps(config, ensure_ascii=False), encoding="utf8")
         stats.write_text("{}", encoding="utf8")
+        paths = [match.p1, match.p2]
+        self.setup = {}
+        if match.rival != "stock":
+            from .rivals import prepare_rival
+            side = 1 - match.sides[0]
+            paths[side], self.setup = prepare_rival(root, folder, paths[side], match.rival,
+                                                     (match.color1, match.color2)[side])
         cmd = [str(ENGINE), "-config", str(cfg), "-stats", str(stats), "-windowed",
-               "-p1", match.p1, "-p2", match.p2, "-s", match.stage, "-rounds", "1",
-               "-p1.color", "1", "-p2.color", "2", "-time", str(match.seconds),
+               "-p1", paths[0], "-p2", paths[1], "-s", match.stage, "-rounds", str(match.rounds),
+               "-p1.color", str(match.color1), "-p2.color", str(match.color2), "-time", str(match.seconds),
                "-agents", str(sum(1 << i for i in match.sides)), "-repeat", str(match.repeat),
                "-width", str(match.width), "-height", str(match.width * 9 // 16),
                "-seed", str(seed), "-lanes", str(lanes)]
+        if seeds is not None:
+            if len(seeds) != lanes or seeds[0] != seed or any(not 0 < s < 2147483647 for s in seeds):
+                raise ValueError("one valid seed per lane required, first must match seed")
+            cmd += ["-arena-seeds", ",".join(map(str, seeds))]
+        if audit or match.rival != "stock":
+            cmd += ["-arena-audit"]
+        if match.rounds > 1:
+            cmd += ["-draws", "1"]
         if match.opponent == "human-p2":
             # Bind the usual first keyboard/controller to the human on the right.
             cmd += ["-p2.input", "1"]
@@ -163,6 +188,8 @@ class Game:
         self.proc.stdin.flush()
 
     def reset(self, seed):
+        if self.match.rounds != 1:
+            raise ValueError("start a fresh worker for each multi-round match")
         self.proc.stdin.write(struct.pack("<i", seed))
         self.proc.stdin.flush()
 

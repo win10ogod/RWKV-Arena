@@ -8,6 +8,9 @@
 
 | 在 Windows 雙擊 | 作用 |
 | --- | --- |
+| `play_duelist.cmd` | 挑戰 Dantès 專項模型，預設你控制右側，沿用 P1 按鍵 |
+| `watch_duelist.cmd` | 看模型挑戰作者「狂最上位」第 11 色，先取兩勝 |
+| `train_duelist.cmd` | 由視聽基礎權重訓練連續動作選擇並用多回合試打校準 |
 | `play_temporal.cmd` | 你用原本 P1 的按鍵控制右側 P2，逐步回報模型控制左側 P1。優先讀取選定的 `runs/temporal/selected.pt`，其次是 `weights.pt` |
 | `train_temporal.cmd` | 24 場分兩側對電腦練習，每次增加 32 組，寫入 `runs/temporal` |
 | `train_temporal_100.cmd` | 逐步回報的 100 場自我對戰，開啟預覽與錄影，寫入獨立的 `runs/temporal-100` |
@@ -17,6 +20,8 @@
 | `train.cmd` | 繼續一般訓練 100 組，預設 4 場並行，無預覽與錄影 |
 | `play.cmd` | 你控制 P1，一般訓練權重控制 P2 |
 | `watch.cmd` | 在遊戲視窗觀看兩名模型玩家對戰 |
+
+Dantès 專項需要本機角色檔與支援多回合驗證的引擎。由舊版升級請先執行 `python build_engine.py`。詳見[專項模型、色號和驗證方式](DUELIST.md)。
 
 一般訓練使用 `runs/default`。第一次啟動百場模式會優先讀取一般訓練的 `weights.pt` 作為起點。沒有該檔案時會隨機初始化。已有 `latest.pt` 時，訓練腳本自動從各自的上次完整更新繼續。初始策略的動作會很隨機，實戰能力需要另做評估。
 
